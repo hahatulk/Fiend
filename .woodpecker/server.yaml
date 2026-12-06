@@ -5,7 +5,7 @@ when:
 concurrency: 1
 
 labels:
-  backend: local
+  backend: docker
   platform: linux/amd64
 
 steps:
