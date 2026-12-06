@@ -1,0 +1,15 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: test
+    image: bash
+    commands:
+      - (cd fiend-panel/web && npm ci --no-audit --no-fund && npm run build)
+      - cargo test --locked --workspace --exclude fiend-desktop --no-fail-fast
+      - cargo test --locked -p fiend-desktop --lib --bins --no-fail-fast

@@ -1,0 +1,31 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+depends_on: [test, android, linux, openwrt, macos, windows]
+
+concurrency: 1
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: image
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+      FORGE_USER:
+        from_secret: forge_user
+    commands:
+      - bash tools/ci/image.sh
+  - name: publish
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+      FORGE_USER:
+        from_secret: forge_user
+    commands:
+      - bash tools/ci/release.sh publish

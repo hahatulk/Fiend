@@ -1,0 +1,25 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+depends_on: [draft]
+
+matrix:
+  arch: [amd64, arm64]
+
+labels:
+  backend: local
+  platform: windows/${arch}
+
+steps:
+  - name: package
+    image: bash
+    commands:
+      - pwsh -NoProfile -File packaging/windows/package.ps1 -Arch ${arch}
+  - name: upload
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+    commands:
+      - bash tools/ci/release.sh upload dist/*.zip

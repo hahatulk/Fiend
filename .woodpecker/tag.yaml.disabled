@@ -1,0 +1,20 @@
+when:
+  - event: push
+    branch: master
+
+concurrency: 1
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: tag
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+      FORGE_USER:
+        from_secret: forge_user
+    commands:
+      - bash tools/ci/tag.sh

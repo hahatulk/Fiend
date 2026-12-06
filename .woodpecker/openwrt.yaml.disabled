@@ -1,0 +1,25 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+depends_on: [draft]
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: package
+    image: bash
+    commands:
+      - rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl armv7-unknown-linux-musleabihf
+      - python3 -m venv .zig
+      - .zig/bin/pip install ziglang==0.17.1 cargo-zigbuild==0.24.1
+      - PATH="$PWD/.zig/bin:$PATH" sh tools/package/openwrt.sh aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 arm_cortex-a7_neon-vfpv4 arm_cortex-a9_vfpv3-d16 arm_cortex-a15_neon-vfpv4 x86_64
+  - name: upload
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+    commands:
+      - bash tools/ci/release.sh upload target/openwrt/*.ipk

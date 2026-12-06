@@ -1,0 +1,29 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+depends_on: [draft]
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: sign
+    image: bash
+    environment:
+      ANDROID_KEYSTORE_BASE64:
+        from_secret: android_keystore_base64
+      FIEND_ANDROID_KEYSTORE_PASSWORD:
+        from_secret: android_keystore_password
+      FIEND_ANDROID_KEY_PASSWORD:
+        from_secret: android_key_password
+    commands:
+      - bash tools/ci/android.sh
+  - name: upload
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+    commands:
+      - bash tools/ci/release.sh upload dist/*.apk dist/*.zip

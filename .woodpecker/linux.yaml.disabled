@@ -1,0 +1,30 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+depends_on: [draft]
+
+matrix:
+  arch: [amd64, arm64]
+
+labels:
+  backend: local
+  platform: linux/${arch}
+
+steps:
+  - name: package
+    image: bash
+    commands:
+      - cargo install --locked cargo-deb --version 3.8.0
+      - cargo install --locked cargo-generate-rpm --version 0.21.1
+      - cargo build --release --locked -p fiend-desktop -p fiend-daemon -p fiend-cli
+      - mkdir dist
+      - cargo deb --no-build -p fiend-desktop --output dist/
+      - cargo generate-rpm -p fiend-desktop -o dist/
+  - name: upload
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+    commands:
+      - bash tools/ci/release.sh upload dist/*.deb dist/*.rpm

@@ -1,0 +1,25 @@
+when:
+  - event: manual
+    ref: refs/heads/master
+
+concurrency: 1
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: publish
+    image: bash
+    commands:
+      - bash tools/ci/publish-server.sh
+
+  - name: deploy
+    image: bash
+    environment:
+      DEPLOY_TARGET:
+        from_secret: deploy_target
+      DEPLOY_SSH_KEY:
+        from_secret: deploy_ssh_key
+    commands:
+      - bash tools/ci/deploy-server.sh

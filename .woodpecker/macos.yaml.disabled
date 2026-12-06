@@ -1,0 +1,26 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+depends_on: [draft]
+
+labels:
+  backend: local
+  platform: darwin/arm64
+
+steps:
+  - name: package
+    image: bash
+    commands:
+      - rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - FIEND_TARGETS="aarch64-apple-darwin x86_64-apple-darwin" sh tools/package/macos-bundle.sh
+      - lipo -verify_arch arm64 x86_64 target/bundle/Fiend.app/Contents/MacOS/fiend-desktop
+      - mkdir dist
+      - cp target/bundle/Fiend.dmg "dist/fiend-$${CI_COMMIT_TAG#v}-macos-universal.dmg"
+  - name: upload
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+    commands:
+      - bash tools/ci/release.sh upload dist/*.dmg

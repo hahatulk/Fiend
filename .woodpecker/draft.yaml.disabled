@@ -1,0 +1,16 @@
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+labels:
+  backend: local
+  platform: linux/amd64
+
+steps:
+  - name: draft
+    image: bash
+    environment:
+      FORGE_TOKEN:
+        from_secret: forge_token
+    commands:
+      - bash tools/ci/release.sh draft
