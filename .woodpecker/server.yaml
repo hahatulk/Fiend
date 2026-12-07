@@ -10,16 +10,21 @@ labels:
 
 steps:
   - name: publish
-    image: bash
+    image: docker:29.10.1-cli
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/woodpecker/fiend/docker/config.json:/root/.docker/config.json:ro
     commands:
-      - bash tools/ci/publish-server.sh
+      - sh tools/ci/publish-server.sh
 
   - name: deploy
-    image: bash
+    image: docker:29.10.1-cli
+    volumes:
+      - /etc/ssh/ssh_known_hosts:/etc/ssh/ssh_known_hosts:ro
     environment:
       DEPLOY_TARGET:
         from_secret: deploy_target
       DEPLOY_SSH_KEY:
         from_secret: deploy_ssh_key
     commands:
-      - bash tools/ci/deploy-server.sh
+      - sh tools/ci/deploy-server.sh

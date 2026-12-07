@@ -22,7 +22,7 @@ else
     docker push "$tag"
     digest=$(inspect_digest)
 fi
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
 ref="$repo@$digest"
 sed -e "s|^  image: .*|  image: $ref|" \
     -e '/^  build: \.$/d' \
