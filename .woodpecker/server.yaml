@@ -1,5 +1,5 @@
 when:
-  - event: manual
+  - event: [push, manual]
     ref: refs/heads/master
 
 concurrency: 1
@@ -20,11 +20,13 @@ steps:
     image: docker:29.10.1-cli
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - /etc/woodpecker/fiend/docker/config.json:/root/.docker/config.json:ro
+      - /etc/woodpecker/docker/config.json:/root/.docker/config.json:ro
     commands:
       - sh tools/ci/publish-server.sh
 
   - name: deploy
+    when:
+      - event: manual
     image: docker:29.10.1-cli
     environment:
       DEPLOY_TARGET:
