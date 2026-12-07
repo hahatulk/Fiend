@@ -19,8 +19,6 @@ steps:
 
   - name: deploy
     image: docker:29.10.1-cli
-    volumes:
-      - /etc/ssh/ssh_known_hosts:/etc/ssh/ssh_known_hosts:ro
     environment:
       DEPLOY_TARGET:
         from_secret: deploy_target

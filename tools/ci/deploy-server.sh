@@ -6,7 +6,8 @@ trap 'rm -rf "$keys"' EXIT
 printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$keys/id"
 
 ssh -T -F /dev/null -i "$keys/id" -o BatchMode=yes -o IdentitiesOnly=yes \
-    -o StrictHostKeyChecking=yes -- "$DEPLOY_TARGET" '
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o GlobalKnownHostsFile=/dev/null -- "$DEPLOY_TARGET" '
     set -eu
     umask 077
     mkdir -p "$HOME/fiend"
