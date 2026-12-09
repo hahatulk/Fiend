@@ -13,13 +13,16 @@
   import WarpCard from './WarpCard.svelte';
   import { api, fieldErrors } from '#lib/api/client.ts';
   import { toast } from '#lib/stores/toasts.svelte.ts';
-  import type { NodeView, OutboundInput, OutboundView, Routing, RuleView } from '#lib/api/generated/index.ts';
+  import type { NodeView, OutboundInput, OutboundView, Routing, RuleView, UserView } from '#lib/api/generated/index.ts';
 
   let routing = $state<Routing | null>(null);
   let nodes = $state<NodeView[]>([]);
   let loading = $state(true);
   let error = $state('');
   let outboundOpen = $state(false);
+  let users = $state<UserView[]>([]);
+  let assignmentsOpen = $state(false);
+  let selected = $state<number[]>([]);
   let ruleOpen = $state(false);
   let removing = $state<{ kind: 'outbound' | 'rule'; id: number; name: string } | null>(null);
   let removeOpen = $state(false);
@@ -69,7 +72,8 @@
 
   async function load() {
     try {
-      const [global, list] = await Promise.all([api.get<Routing>('/routing'), api.get<NodeView[]>('/nodes')]);
+      const [global, list, accounts] = await Promise.all([api.get<Routing>('/routing'), api.get<NodeView[]>('/nodes'), api.get<UserView[]>('/users')]);
+      users = accounts;
       const local = list.find((node) => node.local);
       const scoped = local ? await api.get<Routing>(`/routing?node=${local.id}`) : null;
       nodes = list;
@@ -146,6 +150,29 @@
     }
   }
 
+  function editUsers(item: OutboundView) {
+    editing = item.id;
+    selected = [...item.users];
+    formError = '';
+    assignmentsOpen = true;
+  }
+
+  async function saveUsers(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    formError = '';
+    try {
+      await api.put(`/outbounds/${editing}/users`, selected);
+      assignmentsOpen = false;
+      toast('Assigned users saved');
+      await load();
+    } catch (failure) {
+      formError = fieldErrors(failure).form ?? '';
+    } finally {
+      busy = false;
+    }
+  }
+
   async function saveRule(event: SubmitEvent) {
     event.preventDefault();
     fields = {};
@@ -199,7 +226,7 @@
   }
 </script>
 
-<TopBar title="Routing" subtitle="The first matching rule sets the route. Unmatched traffic goes direct.">
+<TopBar title="Routing" subtitle="Assigned users use their outbound. Other traffic follows the first matching rule or goes direct.">
   {#snippet actions()}
     <Button icon="plus" onclick={() => editOutbound(null)}>Add outbound</Button>
     <Button kind="primary" icon="plus" onclick={() => editRule(null)}>Add rule</Button>
@@ -282,14 +309,15 @@
         {#if routing?.outbounds.length}
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Name</th><th>Type</th><th>Target</th><th>UDP</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+              <thead><tr><th>Name</th><th>Type</th><th>Target</th><th>UDP</th><th>Assigned users</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
               <tbody>
                 {#each routing.outbounds as item (item.id)}
                   <tr>
                     <td class="mono name-col">{item.name}</td>
                     <td><span class="badge">{kinds.find((kind) => kind.value === item.kind)?.label ?? item.kind}</span></td>
                     <td class="mono">{(item.link_node_id !== null ? nodes.find((other) => other.id === item.link_node_id)?.name : item.server) ?? '—'}{#if item.username} <span class="muted">· {item.username}</span>{/if}</td>
-                    <td><span class="badge {item.udp ? 'green' : ''}">{item.udp ? 'Enabled' : item.udp_fallback ? `Via ${item.udp_fallback}` : 'Blocked'}</span></td>
+                    <td><span class="badge {item.udp ? 'green' : ''}">{item.udp ? 'Enabled' : !item.users.length && item.udp_fallback ? `Via ${item.udp_fallback}` : 'Blocked'}</span></td>
+                    <td><Button size="compact" onclick={() => editUsers(item)}>Users ({item.users.length})</Button></td>
                     <td class="actions">
                       <IconButton icon="edit" label="Edit {item.name}" onclick={() => editOutbound(item)} />
                       <IconButton icon="close" label="Remove {item.name}" onclick={() => { removing = { kind: 'outbound', id: item.id, name: item.name }; removeOpen = true; }} />
@@ -353,6 +381,23 @@
   {#snippet actions()}
     <Button kind="ghost" onclick={() => (outboundOpen = false)}>Cancel</Button>
     <Button kind="primary" type="submit" form="outbound-form" {busy}>Save</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={assignmentsOpen} title={`Assign users to ${savedOutbound?.name ?? ''}`}>
+  <form id="assigned-users" class="stack" onsubmit={saveUsers}>
+    <p class="muted">Only selected users can use this outbound. Clear all selections to allow routing rules to use it again.</p>
+    {#if formError}<p class="note error" role="alert">{formError}</p>{/if}
+    {#each users as user (user.id)}
+      {@const other = routing?.outbounds.find((item) => item.id !== editing && item.users.includes(user.id))}
+      <label><input type="checkbox" value={user.id} bind:group={selected} disabled={!!other} /> {user.name}{other ? ` (${other.name})` : ''}</label>
+    {:else}
+      <p class="muted">No users available.</p>
+    {/each}
+  </form>
+  {#snippet actions()}
+    <Button kind="ghost" onclick={() => (assignmentsOpen = false)}>Cancel</Button>
+    <Button kind="primary" type="submit" form="assigned-users" {busy}>Save</Button>
   {/snippet}
 </Dialog>
 

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -29,6 +30,8 @@ const REMOTE_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 #[serde(deny_unknown_fields)]
 pub struct Outbound {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
     pub kind: OutboundKind,
     #[serde(default)]
     pub udp_fallback: Option<String>,
@@ -213,6 +216,7 @@ pub struct Runtime {
 }
 
 pub struct Router {
+    assigned: HashMap<String, usize>,
     rules: Vec<(Option<RuleList>, usize)>,
     outbounds: Vec<Arc<Runtime>>,
 }
@@ -233,6 +237,7 @@ impl Router {
                     Arc::new(Runtime {
                         config: Outbound {
                             id: DIRECT.into(),
+                            users: Vec::new(),
                             kind: OutboundKind::Direct,
                             udp_fallback: None,
                         },
@@ -270,6 +275,14 @@ impl Router {
                 client,
             }));
         }
+        let mut assigned = HashMap::new();
+        for (index, runtime) in runtimes.iter().enumerate() {
+            for user in &runtime.config.users {
+                if assigned.insert(user.clone(), index).is_some() {
+                    return Err(invalid("a user cannot have multiple assigned outbounds"));
+                }
+            }
+        }
         let mut table = Vec::with_capacity(rules.len());
         for rule in rules {
             let list = parse_pattern(&rule.pattern).map_err(|error| invalid(error.to_string()))?;
@@ -281,11 +294,15 @@ impl Router {
         }
         Ok(Self {
             rules: table,
+            assigned,
             outbounds: runtimes,
         })
     }
 
-    pub fn route(&self, address: &Address) -> Arc<Runtime> {
+    pub fn route(&self, user: &str, address: &Address) -> Arc<Runtime> {
+        if let Some(&index) = self.assigned.get(user) {
+            return self.outbounds[index].clone();
+        }
         let host = match address {
             Address::Ip(address) => Host::Ip(address.ip()),
             Address::Domain { host, .. } => Host::Name(host),
@@ -293,20 +310,26 @@ impl Router {
         let index = self
             .rules
             .iter()
-            .find(|(list, _)| list.as_ref().is_none_or(|list| list.matches(host)))
+            .find(|(list, index)| {
+                self.outbounds[*index].config.users.is_empty()
+                    && list.as_ref().is_none_or(|list| list.matches(host))
+            })
             .map_or(0, |(_, index)| *index);
         self.outbounds[index].clone()
     }
 
-    pub fn udp_route(&self, address: &Address) -> Option<Arc<Runtime>> {
-        let runtime = self.route(address);
+    pub fn udp_route(&self, user: &str, address: &Address) -> Option<Arc<Runtime>> {
+        let runtime = self.route(user, address);
         if runtime.config.kind.supports_udp() {
             return Some(runtime);
+        }
+        if !runtime.config.users.is_empty() {
+            return None;
         }
         let fallback = runtime.config.udp_fallback.as_ref()?;
         self.outbounds
             .iter()
-            .find(|candidate| &candidate.config.id == fallback)
+            .find(|candidate| &candidate.config.id == fallback && candidate.config.users.is_empty())
             .cloned()
     }
 

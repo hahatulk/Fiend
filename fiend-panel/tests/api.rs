@@ -857,8 +857,11 @@ async fn two_fiend_exits_route_traffic_after_panel_reopen() {
         exits.push((exit_dir, exit));
     }
 
+    let cookie = panel.cookie.take();
     drop(panel);
-    let panel = Panel::new(&dir.0).await;
+    let mut panel = Panel::new(&dir.0).await;
+    panel.cookie = cookie;
+    panel.refresh().await;
     panel.app.sync.ensure(&panel.app, id);
     assert!(wait_for(async || entry.desired_state().rules.len() == 2).await);
     assert_eq!(entry.desired_state().outbounds.len(), 2);
@@ -867,7 +870,7 @@ async fn two_fiend_exits_route_traffic_after_panel_reopen() {
         Address::domain("www.example", 443),
         Address::from_authority("[::1]:443").unwrap(),
     ] {
-        assert_eq!(entry.router().route(&target).config.id, "rest");
+        assert_eq!(entry.router().route("user", &target).config.id, "rest");
     }
 
     let client = Client::new(ClientConfig::new(address.to_string(), secret, template));
@@ -894,6 +897,108 @@ async fn two_fiend_exits_route_traffic_after_panel_reopen() {
     .await
     .unwrap();
     client.close();
+
+    let (_, routing) = panel.get("/api/routing").await;
+    let assignment_path = |name| {
+        let row = routing["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap();
+        format!("/api/outbounds/{}/users", row["id"])
+    };
+    let named = assignment_path("named");
+    let rest = assignment_path("rest");
+    let mut accounts = Vec::new();
+    for name in ["first", "second"] {
+        let (status, user) = panel.post("/api/users", json!({
+            "name": name, "enabled": true, "note": "", "reset_period": "month", "nodes": [id]
+        })).await;
+        assert_eq!(status, StatusCode::OK, "{user}");
+        let uid = user["id"].as_i64().unwrap();
+        let (status, link) = panel.get(&format!("/api/users/{uid}/link")).await;
+        assert_eq!(status, StatusCode::OK, "{link}");
+        accounts.push((uid, link["link"].as_str().unwrap().to_owned()));
+    }
+    let first = accounts[0].0;
+    let second = accounts[1].0;
+    assert_ne!(accounts[0].1, accounts[1].1);
+    assert_eq!(
+        panel.put(&rest, json!([first, second])).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        panel.put(&named, json!([first])).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        panel.put(&rest, json!([first, -1])).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, routing) = panel.get("/api/routing").await;
+    assert_eq!(
+        routing["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "rest")
+            .unwrap()["users"],
+        json!([first, second])
+    );
+    assert_eq!(
+        panel.put(&rest, json!([second])).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        panel.put(&named, json!([first])).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let target = echo().await;
+    assert!(
+        wait_for(async || entry
+            .router()
+            .route(&format!("u{first}"), &target)
+            .config
+            .id
+            == "named"
+            && entry
+                .router()
+                .route(&format!("u{second}"), &target)
+                .config
+                .id
+                == "rest")
+        .await
+    );
+    for ((uid, original), exit) in accounts.iter().zip(&exits) {
+        let (_, link) = panel.get(&format!("/api/users/{uid}/link")).await;
+        assert_eq!(link["link"], *original);
+        let share = fiend_core::share::decode(original).unwrap();
+        let client = Client::new(ClientConfig::new(
+            share.servers[0].clone(),
+            share.secret,
+            share.template,
+        ));
+        let before = exit.1.stats().users[0].used_traffic;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut lane = client.open_tcp(&target).await.unwrap();
+            lane.write_all(b"ping").await.unwrap();
+            let mut bytes = [0; 4];
+            lane.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"ping");
+        })
+        .await
+        .unwrap();
+        assert!(exit.1.stats().users[0].used_traffic > before);
+        client.close();
+    }
+    assert_eq!(
+        panel.del(&format!("/api/users/{second}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        wait_for(async || entry.router().route("unassigned", &target).config.id == "rest").await
+    );
 }
 
 #[tokio::test]
@@ -937,13 +1042,13 @@ async fn warp_rules_enable_the_tunnel_and_fail_closed() {
         port: 443,
     };
     assert!(matches!(
-        router.route(&target("block.example")).config.kind,
+        router.route("user", &target("block.example")).config.kind,
         OutboundKind::Block
     ));
-    assert!(router.udp_route(&target("warp.example")).is_none());
+    assert!(router.udp_route("user", &target("warp.example")).is_none());
     assert!(matches!(
         router
-            .udp_route(&target("udp.example"))
+            .udp_route("user", &target("udp.example"))
             .unwrap()
             .config
             .kind,
@@ -956,7 +1061,7 @@ async fn warp_rules_enable_the_tunnel_and_fail_closed() {
         resolver: None,
     };
     let dest = target("warp.example");
-    let runtime = router.route(&dest);
+    let runtime = router.route("user", &dest);
     assert!(matches!(runtime.config.kind, OutboundKind::Warp));
     let error = runtime.connect_tcp(&dest, &context).await.err().unwrap();
     assert_eq!(error.to_string(), "WARP is not running");
@@ -972,6 +1077,65 @@ async fn warp_rules_enable_the_tunnel_and_fail_closed() {
         .unwrap();
     assert_eq!(rules.len(), 1);
     assert!(!warp.enabled);
+
+    let (_, user) = panel.post("/api/users", json!({
+        "name": "assigned", "enabled": true, "note": "", "reset_period": "month", "nodes": [id]
+    })).await;
+    let uid = user["id"].as_i64().unwrap();
+    let (_, global) = panel
+        .post(
+            "/api/outbounds",
+            json!({"name":"personal", "kind":"warp", "udp":false}),
+        )
+        .await;
+    let path = format!("/api/outbounds/{}", global["id"]);
+    let assignments = format!("{path}/users");
+    assert_eq!(
+        panel.put(&assignments, json!([uid])).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        fiend_panel::state::warp_rule_count(&panel.app, id)
+            .await
+            .unwrap(),
+        1
+    );
+    let (outbounds, rules, warp) = fiend_panel::state::routing_for(&panel.app, id)
+        .await
+        .unwrap();
+    assert!(warp.enabled);
+    let router = Router::build(&outbounds, &rules, None).unwrap();
+    assert!(router.udp_route(&format!("u{uid}"), &dest).is_none());
+    let (status, local) = panel
+        .post(
+            "/api/outbounds",
+            json!({"node_id": id, "name":"personal", "kind":"direct", "udp":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{local}");
+    let (outbounds, _, warp) = fiend_panel::state::routing_for(&panel.app, id)
+        .await
+        .unwrap();
+    assert!(
+        outbounds
+            .iter()
+            .find(|item| item.id == "personal")
+            .unwrap()
+            .users
+            .is_empty()
+    );
+    assert!(!warp.enabled);
+    assert_eq!(panel.del(&path).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        panel
+            .put(
+                &format!("/api/outbounds/{}/users", local["id"]),
+                json!([uid])
+            )
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
 }
 
 #[tokio::test]

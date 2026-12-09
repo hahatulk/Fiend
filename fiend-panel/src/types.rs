@@ -290,6 +290,7 @@ pub struct ProbeInput {
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 pub struct OutboundView {
+    pub users: Vec<i64>,
     pub id: i64,
     pub node_id: Option<i64>,
     pub name: String,

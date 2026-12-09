@@ -291,11 +291,12 @@ async fn serve_mux(
                 };
                 let meter = user.clone();
                 let incoming = incoming.with_meter(Arc::new(move |count, inbound| meter.note_bytes(count, inbound)));
+                let user = user.clone();
                 let config = config.clone();
                 let node = node.clone();
                 lanes.spawn(async move {
                     let _lane = lane;
-                    if let Err(error) = handle_routed(incoming, config, node).await {
+                    if let Err(error) = handle_routed(incoming, config, node, user.id()).await {
                         tracing::debug!(%error, "lane handler failed");
                     }
                 });
@@ -318,6 +319,7 @@ async fn handle_routed(
     incoming: Incoming,
     config: ServerConfig,
     node: crate::node::Node,
+    user: &str,
 ) -> mux::Result<()> {
     use std::sync::atomic::Ordering;
     let router = node.router();
@@ -325,7 +327,7 @@ async fn handle_routed(
     let target = incoming.address.clone();
     match incoming.kind {
         LaneKind::Tcp => {
-            let runtime = router.route(&target);
+            let runtime = router.route(user, &target);
             tracing::debug!(outbound = %runtime.config.id, authority = %target, "routed TCP lane");
             let upstream = match runtime.connect_tcp(&target, &context).await {
                 Ok(upstream) => {
@@ -359,7 +361,7 @@ async fn handle_routed(
             Ok(())
         }
         LaneKind::Icmp => {
-            let runtime = router.route(&target);
+            let runtime = router.route(user, &target);
             if !matches!(
                 runtime.config.kind,
                 crate::node::outbound::OutboundKind::Direct
@@ -387,7 +389,7 @@ async fn handle_routed(
             Ok(())
         }
         LaneKind::Udp => {
-            let Some(runtime) = router.udp_route(&target) else {
+            let Some(runtime) = router.udp_route(user, &target) else {
                 incoming.reject(http::StatusCode::FORBIDDEN);
                 return Ok(());
             };

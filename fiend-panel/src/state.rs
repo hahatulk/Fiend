@@ -258,6 +258,18 @@ pub async fn outbound_kind(app: &App, row: &OutboundRow) -> ApiResult<OutboundKi
     })
 }
 
+pub async fn outbound_users(app: &App) -> ApiResult<HashMap<i64, Vec<i64>>> {
+    let rows: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT outbound_id, user_id FROM outbound_users ORDER BY user_id")
+            .fetch_all(&app.db)
+            .await?;
+    let mut users = HashMap::<i64, Vec<i64>>::new();
+    for (outbound, user) in rows {
+        users.entry(outbound).or_default().push(user);
+    }
+    Ok(users)
+}
+
 pub async fn routing_for(
     app: &App,
     node_id: i64,
@@ -283,6 +295,7 @@ pub async fn routing_for(
             .await?
             .flatten();
     let mut outbounds = Vec::new();
+    let mut assignments = outbound_users(app).await?;
     for row in &merged {
         if row.kind == "fiend"
             && serde_json::from_str::<serde_json::Value>(&row.config)
@@ -294,6 +307,12 @@ pub async fn routing_for(
         }
         outbounds.push(Outbound {
             id: row.name.clone(),
+            users: assignments
+                .remove(&row.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(user_id)
+                .collect(),
             kind: outbound_kind(app, row).await?,
             udp_fallback: row.udp_fallback.clone(),
         });
@@ -332,10 +351,9 @@ pub async fn routing_for(
                             .iter()
                             .any(|item| item.id == *fallback && item.kind.supports_udp())
                 });
-                if let Some(item) = outbounds
-                    .iter()
-                    .find(|item| item.kind == kind && item.udp_fallback == fallback)
-                {
+                if let Some(item) = outbounds.iter().find(|item| {
+                    item.users.is_empty() && item.kind == kind && item.udp_fallback == fallback
+                }) {
                     item.id.clone()
                 } else {
                     let mut index = outbounds.len();
@@ -348,6 +366,7 @@ pub async fn routing_for(
                     };
                     outbounds.push(Outbound {
                         id: id.clone(),
+                        users: Vec::new(),
                         kind,
                         udp_fallback: fallback,
                     });
@@ -365,6 +384,7 @@ pub async fn routing_for(
     }
     outbounds.retain(|item| {
         !matches!(item.kind, OutboundKind::Warp)
+            || !item.users.is_empty()
             || rules.iter().any(|rule| rule.outbound == item.id)
     });
     let warp = WarpSettings {
@@ -378,14 +398,17 @@ pub async fn routing_for(
 
 pub async fn warp_rule_count(app: &App, node_id: i64) -> ApiResult<usize> {
     let (outbounds, rules, _) = routing_for(app, node_id).await?;
-    Ok(rules
+    Ok(outbounds
         .iter()
-        .filter(|rule| {
-            outbounds
-                .iter()
-                .any(|item| item.id == rule.outbound && matches!(item.kind, OutboundKind::Warp))
+        .filter(|item| matches!(item.kind, OutboundKind::Warp))
+        .map(|item| {
+            if item.users.is_empty() {
+                rules.iter().filter(|rule| rule.outbound == item.id).count()
+            } else {
+                item.users.len()
+            }
         })
-        .count())
+        .sum())
 }
 
 pub async fn desired(app: &App, node: &NodeRow, version: u64) -> ApiResult<Option<DesiredState>> {

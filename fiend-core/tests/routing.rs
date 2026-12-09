@@ -290,6 +290,7 @@ async fn rules_send_traffic_to_socks_http_block_and_a_chained_node() {
         TargetPolicy::allow_all(),
         vec![user("service", &CHAIN)],
         vec![Outbound {
+            users: Vec::new(),
             id: "upstream".into(),
             kind: OutboundKind::Http {
                 server: chain_http.to_string(),
@@ -311,6 +312,7 @@ async fn rules_send_traffic_to_socks_http_block_and_a_chained_node() {
 
     let outbounds = vec![
         Outbound {
+            users: Vec::new(),
             id: "socks".into(),
             kind: OutboundKind::Socks5 {
                 server: socks.to_string(),
@@ -321,6 +323,7 @@ async fn rules_send_traffic_to_socks_http_block_and_a_chained_node() {
             udp_fallback: None,
         },
         Outbound {
+            users: Vec::new(),
             id: "http".into(),
             kind: OutboundKind::Http {
                 server: http.to_string(),
@@ -330,11 +333,13 @@ async fn rules_send_traffic_to_socks_http_block_and_a_chained_node() {
             udp_fallback: None,
         },
         Outbound {
+            users: Vec::new(),
             id: "chain".into(),
             kind: OutboundKind::Fiend { link },
             udp_fallback: None,
         },
         Outbound {
+            users: Vec::new(),
             id: "deny".into(),
             kind: OutboundKind::Block,
             udp_fallback: None,
@@ -439,6 +444,80 @@ async fn rules_send_traffic_to_socks_http_block_and_a_chained_node() {
 }
 
 #[tokio::test]
+async fn authenticated_users_share_an_exclusive_outbound() {
+    let dir = Temp::new();
+    let direct = tcp_echo(b"D").await;
+    let private = tcp_echo(b"P").await;
+    let proxy = socks_proxy(private, udp_echo().await, Arc::default()).await;
+    let (address, entry) = node(
+        &dir,
+        "entry",
+        TargetPolicy::allow_all(),
+        vec![
+            user("one", &USER),
+            user("two", &CHAIN),
+            user("other", &[7; 32]),
+        ],
+        vec![
+            Outbound {
+                id: "private".into(),
+                users: vec!["one".into(), "two".into()],
+                kind: OutboundKind::Socks5 {
+                    server: proxy.to_string(),
+                    username: Some("proxy-user".into()),
+                    password: Some("proxy-pass".into()),
+                    udp: true,
+                },
+                udp_fallback: None,
+            },
+            Outbound {
+                id: "tcp".into(),
+                users: Vec::new(),
+                kind: OutboundKind::Http {
+                    server: proxy.to_string(),
+                    username: None,
+                    password: None,
+                },
+                udp_fallback: Some("private".into()),
+            },
+        ],
+        vec![rule("full:udp.invalid", "tcp"), rule("*", "private")],
+    )
+    .await;
+    for secret in [USER, CHAIN] {
+        let client = client(address, &secret);
+        assert_eq!(
+            exchange(&client, Address::Ip(direct)).await.unwrap(),
+            b"Pping"
+        );
+        let mut flow = client.open_udp(&domain("udp.invalid")).await.unwrap();
+        flow.send(b"udp").await.unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(5), flow.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .payload,
+            b"udp"
+        );
+        client.close();
+    }
+    let other = client(address, &[7; 32]);
+    assert_eq!(
+        exchange(&other, Address::Ip(direct)).await.unwrap(),
+        b"Dping"
+    );
+    assert!(
+        entry
+            .router()
+            .udp_route("other", &domain("udp.invalid"))
+            .is_none()
+    );
+    other.close();
+}
+
+#[tokio::test]
 async fn target_policy_applies_to_the_final_destination_of_every_outbound() {
     let dir = Temp::new();
     let seen: Seen = Arc::default();
@@ -446,6 +525,7 @@ async fn target_policy_applies_to_the_final_destination_of_every_outbound() {
     let udp = udp_echo().await;
     let socks = socks_proxy(echo, udp, seen.clone()).await;
     let outbounds = vec![Outbound {
+        users: Vec::new(),
         id: "socks".into(),
         kind: OutboundKind::Socks5 {
             server: socks.to_string(),
@@ -501,6 +581,7 @@ fn invalid_routing_state_is_rejected() {
         state.validate(&CONTROL)
     };
     let http = |id: &str| Outbound {
+        users: Vec::new(),
         id: id.into(),
         kind: OutboundKind::Http {
             server: "127.0.0.1:8080".into(),
@@ -538,6 +619,7 @@ fn invalid_routing_state_is_rejected() {
     assert!(
         base(
             vec![Outbound {
+                users: Vec::new(),
                 id: "w".into(),
                 kind: OutboundKind::Warp,
                 udp_fallback: None
@@ -550,6 +632,7 @@ fn invalid_routing_state_is_rejected() {
     assert!(
         base(
             vec![Outbound {
+                users: Vec::new(),
                 id: "w".into(),
                 kind: OutboundKind::Warp,
                 udp_fallback: None
@@ -581,6 +664,7 @@ fn invalid_routing_state_is_rejected() {
     assert!(
         base(
             vec![Outbound {
+                users: Vec::new(),
                 id: "f".into(),
                 kind: OutboundKind::Fiend {
                     link: "fiend://bad".into()

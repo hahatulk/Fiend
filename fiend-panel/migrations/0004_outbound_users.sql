@@ -1,0 +1,4 @@
+CREATE TABLE outbound_users (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    outbound_id INTEGER NOT NULL REFERENCES outbounds(id) ON DELETE CASCADE
+);

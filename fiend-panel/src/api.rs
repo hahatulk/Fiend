@@ -75,6 +75,7 @@ pub fn routes() -> Router<App> {
         .route("/disguises/{id}/probe", post(probe))
         .route("/routing", get(routing))
         .route("/outbounds", post(create_outbound))
+        .route("/outbounds/{id}/users", put(assign_outbound_users))
         .route(
             "/outbounds/{id}",
             put(edit_outbound).delete(delete_outbound),
@@ -741,7 +742,7 @@ async fn warp_register(
 ) -> ApiResult<Json<WarpView>> {
     let node = state::node(&app, id).await?;
     if state::warp_rule_count(&app, id).await? == 0 {
-        return Err(ApiError::bad("Add a rule that uses WARP first."));
+        return Err(ApiError::bad("Assign a user or a rule to WARP first."));
     }
     wait_applied(&app, id).await;
     let status = crate::sync::call(&app, id, Call::WarpRegister)
@@ -820,7 +821,7 @@ async fn warp_delete(
 ) -> ApiResult<Json<WarpView>> {
     let node = state::node(&app, id).await?;
     if state::warp_rule_count(&app, id).await? != 0 {
-        return Err(ApiError::conflict("Remove or change the rules that use WARP before deleting the account."));
+        return Err(ApiError::conflict("Remove WARP user assignments and routing rules before deleting the account."));
     }
     crate::sync::call(&app, id, Call::WarpDelete)
         .await
@@ -1681,7 +1682,7 @@ async fn probe(
     result.map(|()| StatusCode::NO_CONTENT)
 }
 
-fn outbound_view(row: &OutboundRow) -> OutboundView {
+fn outbound_view(row: &OutboundRow, users: Vec<i64>) -> OutboundView {
     let config: serde_json::Value = serde_json::from_str(&row.config).unwrap_or_default();
     let text = |key: &str| {
         config
@@ -1690,6 +1691,7 @@ fn outbound_view(row: &OutboundRow) -> OutboundView {
             .map(str::to_owned)
     };
     OutboundView {
+        users,
         id: row.id,
         node_id: row.node_id,
         name: row.name.clone(),
@@ -1728,8 +1730,12 @@ async fn routing(
         .bind(query.node)
         .fetch_all(&app.db)
         .await?;
+    let mut assignments = state::outbound_users(&app).await?;
     Ok(Json(Routing {
-        outbounds: outbounds.iter().map(outbound_view).collect(),
+        outbounds: outbounds
+            .iter()
+            .map(|row| outbound_view(row, assignments.remove(&row.id).unwrap_or_default()))
+            .collect(),
         rules: rules
             .into_iter()
             .map(|rule| RuleView {
@@ -1880,6 +1886,45 @@ async fn validate_routing(app: &App) -> ApiResult<()> {
             .map_err(|error| ApiError::bad(format!("Node {}: {error}", node.name)))?;
     }
     Ok(())
+}
+
+async fn assign_outbound_users(
+    State(app): State<App>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    Json(users): Json<Vec<i64>>,
+) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin().await?;
+    sqlx::query("DELETE FROM outbound_users WHERE outbound_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbounds WHERE id = ?)")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exists {
+        return Err(ApiError::not_found());
+    }
+    for user in users {
+        let added = sqlx::query("INSERT INTO outbound_users (user_id, outbound_id) SELECT id, ? FROM users WHERE id = ? ON CONFLICT(user_id) DO NOTHING")
+            .bind(id).bind(user).execute(&mut *tx).await?;
+        if added.rows_affected() != 1 {
+            return Err(ApiError::conflict(
+                "A selected user no longer exists or already has an assigned outbound.",
+            ));
+        }
+    }
+    tx.commit().await?;
+    app.audit(
+        Some(admin.id),
+        "outbound users changed",
+        &id.to_string(),
+        "",
+    )
+    .await;
+    changed(&app).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn create_outbound(
@@ -2082,8 +2127,11 @@ async fn check_rule(app: &App, input: &RuleInput) -> ApiResult<()> {
             .bind(input.node_id)
             .fetch_optional(&app.db)
             .await?;
-            if !target.is_some_and(|row| outbound_view(&row).udp) {
-                return Err(ApiError::field("udp_fallback", "Choose an outbound that supports UDP."));
+            if !target.is_some_and(|row| outbound_view(&row, Vec::new()).udp) {
+                return Err(ApiError::field(
+                    "udp_fallback",
+                    "Choose an outbound that supports UDP.",
+                ));
             }
         }
     }

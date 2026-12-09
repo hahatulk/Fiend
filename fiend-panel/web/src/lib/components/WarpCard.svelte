@@ -100,11 +100,11 @@
           <span class="icon-tile {ready ? 'green' : warp.error ? 'warn' : 'accent'}"><Icon name="shield" size={16} /></span>
           <div class="setting-copy">
             {#if warp.rule_count}
-              <div class="setting-title">{warp.rule_count} rule{warp.rule_count === 1 ? '' : 's'} routed via WARP</div>
+              <div class="setting-title">{warp.rule_count} WARP route{warp.rule_count === 1 ? '' : 's'}</div>
               <p class="setting-desc">{ready ? 'Tunnel active and verified.' : 'Tunnel is not confirmed yet.'}</p>
             {:else}
               <div class="setting-title">Built-in WARP outbound</div>
-              <p class="setting-desc">Select Cloudflare WARP on any rule to activate the tunnel automatically.</p>
+              <p class="setting-desc">Assign a user or a rule to WARP to activate the tunnel.</p>
             {/if}
           </div>
         </div>
