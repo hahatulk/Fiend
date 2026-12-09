@@ -23,15 +23,3 @@ steps:
       - /etc/woodpecker/docker/config.json:/root/.docker/config.json:ro
     commands:
       - sh tools/ci/publish-server.sh
-
-  - name: deploy
-    when:
-      - event: manual
-    image: docker:29.10.1-cli
-    environment:
-      DEPLOY_TARGET:
-        from_secret: deploy_target
-      DEPLOY_SSH_KEY:
-        from_secret: deploy_ssh_key
-    commands:
-      - sh tools/ci/deploy-server.sh
